@@ -8,7 +8,7 @@
 
 在《Minecraft: Java Edition》（以下简称 MC Java 版）竞技对抗（PvP）领域，各类宣称通过修改操作系统注册表、网络协议栈与内核参数即可“改善命中判定（Hitreg）”“优化出刀手感与先手距离（Hit）”的“Minecraft 优化器（Optimizer / PvP Regedit）”广泛流传，但社区长期缺乏计算机系统与网络工程视角的严谨实证研究，导致真实有效的底层调优与大量沿自 Windows XP 时代的伪科学配置（甚至造成性能反噬的劣化参数）混杂。本文在不修改游戏客户端字节码（`.jar`）、JVM 启动参数及服务端权威逻辑的严格约束下，系统性解构了 Windows 10 与 Windows 11 两大操作系统世代中从**光子显示呈现 → 视觉感知 → HID 鼠标输入 → 内核线程/时钟调度 → JVM/Netty 跨线程唤醒 → Windows TCP/IP 与 NDIS 驱动传输 → 20 TPS 服务端离散 Tick 仲裁与反作弊历史碰撞箱回溯**的端到端物理因果链。
 
-本研究取得了四项核心发现：（1）**协议栈迷思证伪**：MC Java 版底层基于 Netty 框架原生显式启用了 `ChannelOption.TCP_NODELAY`，社区最推崇的接口注册表项 `TCPNoDelay=1` 在协议层属于冗余无操作，而 `AFD\Parameters\FastSendDatagramThreshold` 仅作用于 UDP 数据报，且 `MMCSS` 下的 `SystemResponsiveness=0` 会被 `mmcss.sys` 内核越界检查强制回退至默认值 `20`（有效极小值为 `10`）；（2）**跨代架构异化与反噬陷阱**：Windows 11 引入了进程级高精度时钟隔离（需显式配置 `GlobalTimerResolutionRequests=1` 方可避免失焦/辅助工具降频至 `15.625 ms`）、默认启用基于虚拟化的安全性（VBS/HVCI，增加 ISR/DPC 中断与上下文切换开销）以及 `BBRv2` 拥塞控制算法在未关闭回环大 MTU（`loopbacklargemtu=disable`）时引发的 `127.0.0.1` 回环停滞故障——后者会精准击穿 MC 1.8.9（Java 8 `WindowsSelectorImpl` 依赖本地 TCP 回环套接字 `PipeImpl` 唤醒 `select()`）的发包尾延迟，而 MC 1.21+（Java 21 `WEPollSelectorImpl` 采用 `AF_UNIX` 域套接字）则对此免疫；此外，`bcdedit /set useplatformclock true` 强制启用 HPET 会令 JVM 高频调用的 `System.nanoTime()`（`QueryPerformanceCounter`）开销暴增数十倍，严重劣化帧与 Tick 同步；（3）**真实生效的四大操作系统机理**：通过 GPU 驱动层将 OpenGL 桥接至 **DXGI 独立翻转交换链（Layered on DXGI Swapchain）配合 WDDM 多平面叠加（MPO）** 消除窗口化 DWM BitBlt 合成延迟、禁用网卡 **接收段合并（RSC）与自适应中断节流（ITR）** 消除入站 `S14`/`S12` 微小 TCP 段抖动、配置 **QoS DSCP 46（EF）映射 Wi-Fi WMM `AC_VO` 语音硬件队列** 规避无线介质竞争，以及混合架构 CPU 的 **P-Core 亲和性与 MSI 中断分离**，构成了纯 Windows 配置优化 Hitreg 与 Hit 的核心物理路径；（4）**离散事件蒙特卡洛量化验证（$N=100,000$）**：在完全遵守服务端 `3.00 m` 距离上限的前提下，科学调优可将有线以太网本地端到端均值延迟由 `24.10 ms`（Win10 默认）/ `26.16 ms`（Win11 默认）压缩至 `7.83–8.90 ms`，P99 尾延迟降低 `66%–77%`；在高速横移博弈中，将 MC 1.8.9 与 MC 1.21+ 的反作弊回溯“吞刀率（Ghost-Hit）”分别从 `5.80%–6.86%` 和 `11.49%–13.43%` 压降至 `0.46%–1.15%`，并在同水平对称冲刺对刀中将抢占更早服务端 Tick 的先手胜率从 `50.0%` 提升至 `67.4%–68.7%`（拥塞 Wi-Fi 下达 `74.9%–75.7%`）。尤为关键的是，在 Windows 11 上保留 VBS/HVCI 安全防护的同时实施其余科学调优，即可捕获超过 `93%` 的延迟与判定收益。
+本研究取得了四项核心发现：（1）**协议栈迷思证伪**：MC Java 版底层基于 Netty 框架原生显式启用了 `ChannelOption.TCP_NODELAY`，社区最推崇的接口注册表项 `TCPNoDelay=1` 在协议层属于冗余无操作，而 `AFD\Parameters\FastSendDatagramThreshold` 仅作用于 UDP 数据报，且 `MMCSS` 下的 `SystemResponsiveness=0` 会被 `mmcss.sys` 内核越界检查强制回退至默认值 `20`（有效极小值为 `10`）；（2）**跨代架构异化与反噬陷阱**：Windows 11 引入了进程级高精度时钟隔离（需显式配置 `GlobalTimerResolutionRequests=1` 方可避免失焦/辅助工具降频至 `15.625 ms`）、默认启用基于虚拟化的安全性（VBS/HVCI，增加 ISR/DPC 中断与上下文切换开销）以及 `BBRv2` 拥塞控制算法在未关闭回环大 MTU（`loopbacklargemtu=disable`）时引发的 `127.0.0.1` 回环停滞故障——后者会精准击穿 MC 1.8.9（Java 8 `WindowsSelectorImpl` 依赖本地 TCP 回环套接字 `PipeImpl` 唤醒 `select()`）的发包尾延迟，而 MC 1.21+（Java 21 `WEPollSelectorImpl` 采用 `AF_UNIX` 域套接字）则对此免疫；此外，`bcdedit /set useplatformclock true` 强制启用 HPET 会令 JVM 高频调用的 `System.nanoTime()`（`QueryPerformanceCounter`）开销暴增数十倍，严重劣化帧与 Tick 同步；（3）**真实生效的四大操作系统机理**：通过 GPU 驱动层将 OpenGL 桥接至 **DXGI 独立翻转交换链（Layered on DXGI Swapchain）配合 WDDM 多平面叠加（MPO）** 消除窗口化 DWM BitBlt 合成延迟、禁用网卡 **接收段合并（RSC）与自适应中断节流（ITR）** 消除入站 `S14`/`S12` 微小 TCP 段抖动、配置 **QoS DSCP 46（EF）映射 Wi-Fi WMM `AC_VO` 语音硬件队列** 规避无线介质竞争，以及混合架构 CPU 的 **P-Core 亲和性与 MSI 中断分离**，构成了纯 Windows 配置优化 Hitreg 与 Hit 的核心物理路径；（4）**离散事件蒙特卡洛量化验证（$`N=100,000`$）**：在完全遵守服务端 `3.00 m` 距离上限的前提下，科学调优可将有线以太网本地端到端均值延迟由 `24.10 ms`（Win10 默认）/ `26.16 ms`（Win11 默认）压缩至 `7.83–8.90 ms`，P99 尾延迟降低 `66%–77%`；在高速横移博弈中，将 MC 1.8.9 与 MC 1.21+ 的反作弊回溯“吞刀率（Ghost-Hit）”分别从 `5.80%–6.86%` 和 `11.49%–13.43%` 压降至 `0.46%–1.15%`，并在同水平对称冲刺对刀中将抢占更早服务端 Tick 的先手胜率从 `50.0%` 提升至 `67.4%–68.7%`（拥塞 Wi-Fi 下达 `74.9%–75.7%`）。尤为关键的是，在 Windows 11 上保留 VBS/HVCI 安全防护的同时实施其余科学调优，即可捕获超过 `93%` 的延迟与判定收益。
 
 **关键词**：Minecraft Java 版；命中判定（Hitreg）；Windows 10；Windows 11；TCP/IP 协议栈；接收段合并（RSC）；DXGI 翻转模型；时钟分辨率；离散事件仿真
 
@@ -18,7 +18,7 @@
 
 In competitive *Minecraft: Java Edition* player-versus-player (PvP) communities, system-tweaking utilities known as "Minecraft Optimizers" or "PvP Regedits" claim to improve hit registration (*hitreg*) and combat responsiveness (*hit*) purely by modifying Windows configurations. However, rigorous systems-level analysis has been largely absent, leaving valid kernel/driver optimizations entangled with obsolete Windows XP-era myths and counterproductive anti-patterns. Under the strict boundary condition of zero modifications to client bytecode (`.jar`), JVM flags, or server logic, this paper reconstructs the end-to-end causal pipeline across **Windows 10** and **Windows 11**—spanning display composition, USB HID polling, NT kernel timer/thread scheduling, OpenJDK Netty selector wakeup, `tcpip.sys`/`ndis.sys` packet processing, and 20 TPS server-authoritative tick arbitration with lag-compensated bounding-box rewind.
 
-We establish four principal findings: (1) **Protocol Myth Falsification**: Because Minecraft explicitly sets `ChannelOption.TCP_NODELAY` on its Netty channels, interface registry `TCPNoDelay=1` is redundant; `AFD` `FastSendDatagramThreshold` applies exclusively to UDP; and setting `MMCSS` `SystemResponsiveness=0` triggers silent kernel clamping in `mmcss.sys` back to the default `20` (whereas `10` is the true minimum). (2) **Cross-Generational OS Divergence & Failure Modes**: Windows 11 introduces per-process timer resolution isolation (requiring `GlobalTimerResolutionRequests=1` to restore global sub-millisecond wakeup consistency), default Virtualization-Based Security (VBS/HVCI) interrupt overhead, and a kernel loopback stall when `BBRv2` is enabled without `loopbacklargemtu=disable`—a defect that selectively degrades MC 1.8.9 (Java 8 `WindowsSelectorImpl` TCP `127.0.0.1` wakeup pipes) while sparing MC 1.21+ (Java 21 `WEPollSelectorImpl` `AF_UNIX` pipes). Conversely, forcing HPET via `useplatformclock=true` severely inflates `QueryPerformanceCounter` latency inside JVM `System.nanoTime()`. (3) **True OS Optimization Mechanisms**: Bridging OpenGL presentation onto a **DXGI Flip-Model Swapchain with MPO**, disabling **NIC Receive Segment Coalescing (RSC)** and **Interrupt Moderation**, tagging `javaw.exe` packets with **DSCP 46 (EF → IEEE 802.11e WMM `AC_VO`)**, and enforcing **P-core/MSI affinity** yield genuine deterministic latency reductions. (4) **Quantitative Monte Carlo Evaluation ($N=100,000$)**: Without violating the server-authoritative `3.00 m` reach invariant, scientific OS tuning reduces local click-to-wire latency from `24.10–26.16 ms` to `7.83–8.90 ms`, cuts strafing *ghost-hit* rejection rates by an order of magnitude (`11.5%–13.4%` down to `0.7%–1.2%` in 1.21+), and raises symmetrical duel first-hit win probability from `50.0%` to `67.4%–68.7%` on Ethernet (`74.9%–75.7%` on congested Wi-Fi), while retaining VBS/HVCI on Windows 11 preserves over `93%` of total gains.
+We establish four principal findings: (1) **Protocol Myth Falsification**: Because Minecraft explicitly sets `ChannelOption.TCP_NODELAY` on its Netty channels, interface registry `TCPNoDelay=1` is redundant; `AFD` `FastSendDatagramThreshold` applies exclusively to UDP; and setting `MMCSS` `SystemResponsiveness=0` triggers silent kernel clamping in `mmcss.sys` back to the default `20` (whereas `10` is the true minimum). (2) **Cross-Generational OS Divergence & Failure Modes**: Windows 11 introduces per-process timer resolution isolation (requiring `GlobalTimerResolutionRequests=1` to restore global sub-millisecond wakeup consistency), default Virtualization-Based Security (VBS/HVCI) interrupt overhead, and a kernel loopback stall when `BBRv2` is enabled without `loopbacklargemtu=disable`—a defect that selectively degrades MC 1.8.9 (Java 8 `WindowsSelectorImpl` TCP `127.0.0.1` wakeup pipes) while sparing MC 1.21+ (Java 21 `WEPollSelectorImpl` `AF_UNIX` pipes). Conversely, forcing HPET via `useplatformclock=true` severely inflates `QueryPerformanceCounter` latency inside JVM `System.nanoTime()`. (3) **True OS Optimization Mechanisms**: Bridging OpenGL presentation onto a **DXGI Flip-Model Swapchain with MPO**, disabling **NIC Receive Segment Coalescing (RSC)** and **Interrupt Moderation**, tagging `javaw.exe` packets with **DSCP 46 (EF → IEEE 802.11e WMM `AC_VO`)**, and enforcing **P-core/MSI affinity** yield genuine deterministic latency reductions. (4) **Quantitative Monte Carlo Evaluation ($`N=100,000`$)**: Without violating the server-authoritative `3.00 m` reach invariant, scientific OS tuning reduces local click-to-wire latency from `24.10–26.16 ms` to `7.83–8.90 ms`, cuts strafing *ghost-hit* rejection rates by an order of magnitude (`11.5%–13.4%` down to `0.7%–1.2%` in 1.21+), and raises symmetrical duel first-hit win probability from `50.0%` to `67.4%–68.7%` on Ethernet (`74.9%–75.7%` on congested Wi-Fi), while retaining VBS/HVCI on Windows 11 preserves over `93%` of total gains.
 
 ---
 
@@ -29,7 +29,7 @@ We establish four principal findings: (1) **Protocol Myth Falsification**: Becau
 与其他现代主流电子竞技项目（如《Counter-Strike 2》《Valorant》《Overwatch 2》普遍采用基于 UDP 的自定义不可靠低延迟传输协议、高 Tickrate 服务端以及引擎内置客户端滞后补偿）截然不同，《Minecraft: Java Edition》自诞生至今始终维持着极为独特的底层工程结构：
 
 1. **单一可靠的 TCP 字节流传输**：客户端与服务端之间的所有交互（移动同步、挥刀攻击、击退速度、区块加载、粒子与音效事件）均复用同一条基于 **Netty** 异步事件驱动框架的 TCP 连接；
-2. **低频离散的 20 Hz 双端逻辑时钟**：无论显示器刷新率高达 240 Hz 还是 540 Hz，客户端与服务端的核心物理及交互状态机均以固定 `20 Ticks/s`（周期 $T = 50\text{ ms}$）的离散时间步推进；
+2. **低频离散的 20 Hz 双端逻辑时钟**：无论显示器刷新率高达 240 Hz 还是 540 Hz，客户端与服务端的核心物理及交互状态机均以固定 `20 Ticks/s`（周期 $`T = 50\text{ ms}`$）的离散时间步推进；
 3. **基于 OpenGL 与 JVM 托管运行时的跨层耦合**：游戏运行于 Java 虚拟机（`javaw.exe`）之上，图形渲染采用 OpenGL API，垃圾回收（GC）、即时编译（JIT）与 NIO 多路复用器线程均受宿主操作系统内核调度器直接支配。
 
 正因上述架构对微小时间相位偏移与分组排队抖动的高度敏感，在 MC Java 版 PvP 社区（涵盖经典的 1.7.10 / 1.8.9 连击对抗，以及现代 1.20 / 1.21+ 水晶、Mace 与 Sword 竞技生态）中，衍生出庞大的“**Minecraft 系统优化器（Windows Optimizer / PvP Regedit / TCP Tweaker）**”产业与开源脚本生态。大量工具声称只需导入注册表（`.reg`）或运行批处理/PowerShell 脚本，即可“让刀刀暴击不吞刀（Better Hitreg）”“更快拿到先手刀（Faster First Hit）”，更有甚者宣称能够通过修改 Windows TCP 参数获得“合法的 3.05 格攻击距离”或“减少自身受到的击退（Reduced Knockback）”。
@@ -54,7 +54,7 @@ We establish four principal findings: (1) **Protocol Myth Falsification**: Becau
 | :--- | :--- | :--- |
 | **核心物理含义** | 客户端准星射线命中敌方视觉模型并触发本地挥刀/暴击粒子后，服务端权威判定成功扣血的一致性概率。 | 双方对冲/拉扯博弈中的**出刀响应延迟、先手抢占率（First-Hit）、动态有效臂展感知（Effective Reach）**以及**受击/施击后的击退速度同步平滑度（W-Tap 节奏）**。 |
 | **典型劣化表象** | **“吞刀 / 假刀（Ghost Hit / Particle Hit）”**：准星锁定敌方且爆出锋利/暴击粒子，但敌方未变红扣血；或高速横移追踪时频繁挥空。 | **“后手刀 / 被压制”**：明明同时出刀却总是先被震飞而摸不到对方；或敌方呈现出疑似 `>3.0m` 的先手压迫感；或击退反馈忽快忽慢导致连击断档。 |
-| **主导系统因素** | 视觉显示滞后（DWM）、入站实体包（`S14`/`S18`）接收合并抖动（RSC/ITR）破坏客户端 3-Tick 插值轨迹、反作弊 Transaction 窗口失步。 | 点击到网卡发包总延迟 $L_{\text{local}}^{\text{TX}}$ 跨越服务端 `50 ms` Tick 量化边界的概率、入站 `S12PacketEntityVelocity` 到达离散度。 |
+| **主导系统因素** | 视觉显示滞后（DWM）、入站实体包（`S14`/`S18`）接收合并抖动（RSC/ITR）破坏客户端 3-Tick 插值轨迹、反作弊 Transaction 窗口失步。 | 点击到网卡发包总延迟 $`L_{\text{local}}^{\text{TX}}`$ 跨越服务端 `50 ms` Tick 量化边界的概率、入站 `S12PacketEntityVelocity` 到达离散度。 |
 
 ---
 
@@ -120,7 +120,7 @@ channel.config().setOption(ChannelOption.TCP_NODELAY, Boolean.TRUE);
 
 在展开数学建模前，必须以公理化形式划清物理铁律：
 
-* **距离校验权威性**：客户端 `C02` / `ServerboundInteractPacket` 数据包**仅携带目标实体 ID 与交互枚举（`ATTACK`），不包含任何攻击距离数值**。服务端收到该包后，利用服务端维护（或由反作弊系统如 GrimAC 通过双端 `Transaction/Ping` 包精确锚定回溯）的攻击者眼部坐标 $\mathbf{e}_{\text{att}}$ 与受击者历史碰撞箱 $\mathcal{B}_{\text{vic}}$ 计算最短欧氏射线距离 $d(\mathbf{e}_{\text{att}}, \mathcal{B}_{\text{vic}})$。在生存模式下，若 $d > 3.00\text{ m}$（原版无反作弊服务端放宽至 `6.0 m` 防误判，但任何正规竞技服及反作弊均严格锁死 `3.00 m` 乃至 `3.0001 m`），攻击直接作废。因此，**任何操作系统配置均不可能将静态最大命中距离突破 `3.00 m`**。
+* **距离校验权威性**：客户端 `C02` / `ServerboundInteractPacket` 数据包**仅携带目标实体 ID 与交互枚举（`ATTACK`），不包含任何攻击距离数值**。服务端收到该包后，利用服务端维护（或由反作弊系统如 GrimAC 通过双端 `Transaction/Ping` 包精确锚定回溯）的攻击者眼部坐标 $`\mathbf{e}_{\text{att}}`$ 与受击者历史碰撞箱 $`\mathcal{B}_{\text{vic}}`$ 计算最短欧氏射线距离 $`d(\mathbf{e}_{\text{att}}, \mathcal{B}_{\text{vic}})`$。在生存模式下，若 $`d > 3.00\text{ m}`$（原版无反作弊服务端放宽至 `6.0 m` 防误判，但任何正规竞技服及反作弊均严格锁死 `3.00 m` 乃至 `3.0001 m`），攻击直接作废。因此，**任何操作系统配置均不可能将静态最大命中距离突破 `3.00 m`**。
 * **击退动量权威性**：受击后的初速度增量由服务端物理引擎计算并通过 `S12PacketEntityVelocity`（定点整数编码速度向量）下发客户端。操作系统网络层既不能篡改加密/校验的 TCP 载荷数值，也不能选择性丢弃 `S12` 包而不破坏 TCP 序列号连续性（强行过滤将直接导致 TCP 连接重置断线）。因此，所谓“**0 KB Regedit（改注册表减击退）**”在计算机网络原理上完全不成立；真实存在的只有“降低延迟与抖动后，玩家能更早发出反击包重设自身冲刺状态（W-Tap）或更稳定预判落地时机”所带来的**动态位移控制优势**。
 
 ---
@@ -131,18 +131,18 @@ channel.config().setOption(ChannelOption.TCP_NODELAY, Boolean.TRUE);
 
 ### 3.1 本地出站与入站延迟随机分解模型
 
-设玩家在物理时刻 $t_0$ 观察到敌方进入理想攻击窗口并发起点击动作。从画面信息在 GPU 完成渲染提交到攻击 TCP 段离开物理网卡接口（MDI/天线），其**本地端到端出站管线延迟** $L_{\text{local}}^{\text{TX}}$ 由五项串联子系统随机变量构成：
+设玩家在物理时刻 $`t_0`$ 观察到敌方进入理想攻击窗口并发起点击动作。从画面信息在 GPU 完成渲染提交到攻击 TCP 段离开物理网卡接口（MDI/天线），其**本地端到端出站管线延迟** $`L_{\text{local}}^{\text{TX}}`$ 由五项串联子系统随机变量构成：
 
 $$
 L_{\text{local}}^{\text{TX}} = L_{\text{display}} + L_{\text{HID}} + L_{\text{sched}} + L_{\text{netty}} + L_{\text{NIC-TX}}
 $$
 
 其中：
-1. $L_{\text{display}} = L_{\text{compositor}} + L_{\text{scanout}} + \xi_{\text{QPC}}$：显示呈现延迟，涵盖窗口管理器（DWM BitBlt 拷贝队列 vs. DXGI 独立翻转）的合成帧滞留及系统计时器源（TSC vs. HPET）引发的帧生成抖动 $\xi_{\text{QPC}}$；
-2. $L_{\text{HID}}$：USB 主控制器（xHCI）硬件中断节流、HID 驱动轮询与 Win32k / DirectInput / RawInput 消息队列传递延迟；
-3. $L_{\text{sched}} = \Delta t_{\text{timer}} + \xi_{\text{quantum}} + \xi_{\text{VBS/core}}$：客户端主线程在 `50 ms` 周期边界附近的时钟唤醒过冲（Timer Oversleep $\Delta t_{\text{timer}} \sim \mathcal{U}(0, R_{\text{timer}})$）、NT 调度器时间片抢占等待 $\xi_{\text{quantum}}$，以及 VBS Hypervisor 切换或大小核误调度至能效核（E-Core）产生的长尾毛刺 $\xi_{\text{VBS/core}}$；
-4. $L_{\text{netty}}$：主线程跨线程提交 `C02` 写请求后，通过 `PipeImpl` 唤醒 Netty `NioEventLoop` 选择器并完成用户态至 `afd.sys` 系统调用的延迟；
-5. $L_{\text{NIC-TX}}$：NDIS 过滤器、QoS 分组调度器（`pacer.sys` DSCP 标记）、网卡发送中断合并及局域网接入介质（以太网交换机或 Wi-Fi 802.11e EDCA 退避竞争）排队延迟。
+1. $`L_{\text{display}} = L_{\text{compositor}} + L_{\text{scanout}} + \xi_{\text{QPC}}`$：显示呈现延迟，涵盖窗口管理器（DWM BitBlt 拷贝队列 vs. DXGI 独立翻转）的合成帧滞留及系统计时器源（TSC vs. HPET）引发的帧生成抖动 $`\xi_{\text{QPC}}`$；
+2. $`L_{\text{HID}}`$：USB 主控制器（xHCI）硬件中断节流、HID 驱动轮询与 Win32k / DirectInput / RawInput 消息队列传递延迟；
+3. $`L_{\text{sched}} = \Delta t_{\text{timer}} + \xi_{\text{quantum}} + \xi_{\text{VBS/core}}`$：客户端主线程在 `50 ms` 周期边界附近的时钟唤醒过冲（Timer Oversleep $`\Delta t_{\text{timer}} \sim \mathcal{U}(0, R_{\text{timer}})`$）、NT 调度器时间片抢占等待 $`\xi_{\text{quantum}}`$，以及 VBS Hypervisor 切换或大小核误调度至能效核（E-Core）产生的长尾毛刺 $`\xi_{\text{VBS/core}}`$；
+4. $`L_{\text{netty}}`$：主线程跨线程提交 `C02` 写请求后，通过 `PipeImpl` 唤醒 Netty `NioEventLoop` 选择器并完成用户态至 `afd.sys` 系统调用的延迟；
+5. $`L_{\text{NIC-TX}}`$：NDIS 过滤器、QoS 分组调度器（`pacer.sys` DSCP 标记）、网卡发送中断合并及局域网接入介质（以太网交换机或 Wi-Fi 802.11e EDCA 退避竞争）排队延迟。
 
 对称地，服务端下发的实体位移包（`S14`）与击退速度包（`S12`）抵达网卡后被客户端渲染/消费所经历的**入站本地接收抖动**记为：
 
@@ -150,51 +150,51 @@ $$
 L_{\text{local}}^{\text{RX}} = L_{\text{link-RX}} + L_{\text{RSC}} + L_{\text{ITR-RX}} + L_{\text{MMCSS-thr}} + L_{\text{HoL}}
 $$
 
-其中 $L_{\text{link-RX}}$ 为局域网入站介质抖动，$L_{\text{RSC}}$ 为网卡硬件/NDIS 接收段合并窗口滞留，$L_{\text{ITR-RX}}$ 为接收中断节流延迟，$L_{\text{MMCSS-thr}}$ 为多媒体类调度服务激活时的非多媒体网络包限流等待，$L_{\text{HoL}}$ 为 TCP 接收窗口受限或丢包引发的队头阻塞。
+其中 $`L_{\text{link-RX}}`$ 为局域网入站介质抖动，$`L_{\text{RSC}}`$ 为网卡硬件/NDIS 接收段合并窗口滞留，$`L_{\text{ITR-RX}}`$ 为接收中断节流延迟，$`L_{\text{MMCSS-thr}}`$ 为多媒体类调度服务激活时的非多媒体网络包限流等待，$`L_{\text{HoL}}`$ 为 TCP 接收窗口受限或丢包引发的队头阻塞。
 
 ### 3.2 离散 Tick 量化跨越模型与“伪远距先手刀”的数学解释
 
-考虑两名技术水平完全对称（人类视觉运动反应时间方差均为 $\sigma_{\text{rt}}^2$）、物理广域网往返时延同为 $\text{RTT}_{\text{WAN}}$ 的玩家 $A$（经科学优化，本地延迟均值 $\mu_A$）与玩家 $B$（默认未优化，本地延迟均值 $\mu_B = \mu_A + \Delta L$，$\Delta L > 0$）以冲刺速度 $v_s = 5.612\text{ m/s}$ 相向对冲（闭合相对速度 $v_{\text{close}} = 2 v_s = 11.224\text{ m/s}$）。
+考虑两名技术水平完全对称（人类视觉运动反应时间方差均为 $`\sigma_{\text{rt}}^2`$）、物理广域网往返时延同为 $`\text{RTT}_{\text{WAN}}`$ 的玩家 $`A`$（经科学优化，本地延迟均值 $`\mu_A`$）与玩家 $`B`$（默认未优化，本地延迟均值 $`\mu_B = \mu_A + \Delta L`$，$`\Delta L > 0`$）以冲刺速度 $`v_s = 5.612\text{ m/s}`$ 相向对冲（闭合相对速度 $`v_{\text{close}} = 2 v_s = 11.224\text{ m/s}`$）。
 
-双方客户端各自的 `20 Hz` 逻辑循环具有相互独立的均匀随机相位 $\theta_A, \theta_B \sim \mathcal{U}(0, T_c)$（$T_c = 50\text{ ms}$），服务端 `20 TPS` 主循环亦具有独立相位 $\phi_S \sim \mathcal{U}(0, T_s)$（$T_s = 50\text{ ms}$）。当物理间距在 $t=0$ 穿过 $R_{\max} = 3.00\text{ m}$ 阈值时，玩家 $i \in \lbrace A, B \rbrace$ 的点击在时刻 $t_{\text{click}, i} = L_{\text{display}, i} + \eta_{\text{rt}, i} + L_{\text{HID}, i}$ 进入客户端输入缓冲，并被下一个客户端 Tick 边界量化捕获后发出，最终抵达服务端的绝对时刻为：
+双方客户端各自的 `20 Hz` 逻辑循环具有相互独立的均匀随机相位 $`\theta_A, \theta_B \sim \mathcal{U}(0, T_c)`$（$`T_c = 50\text{ ms}`$），服务端 `20 TPS` 主循环亦具有独立相位 $`\phi_S \sim \mathcal{U}(0, T_s)`$（$`T_s = 50\text{ ms}`$）。当物理间距在 $`t=0`$ 穿过 $`R_{\max} = 3.00\text{ m}`$ 阈值时，玩家 $`i \in \lbrace A, B \rbrace`$ 的点击在时刻 $`t_{\text{click}, i} = L_{\text{display}, i} + \eta_{\text{rt}, i} + L_{\text{HID}, i}`$ 进入客户端输入缓冲，并被下一个客户端 Tick 边界量化捕获后发出，最终抵达服务端的绝对时刻为：
 
 $$
 T_{\text{arrive}, i} = \left\lceil \frac{t_{\text{click}, i} - \theta_i}{T_c} \right\rceil T_c + \theta_i + L_{\text{sched}, i} + L_{\text{netty}, i} + L_{\text{NIC-TX}, i} + \frac{\text{RTT}_{\text{WAN}}}{2} + \epsilon_{\text{WAN}, i}
 $$
 
-服务端在第 $K_i = \lfloor (T_{\text{arrive}, i} + \phi_S) / T_s \rfloor$ 个 Tick 内处理该攻击包。若 $K_A < K_B$（即玩家 $A$ 的攻击包成功抢入比 $B$ **早至少 1 个服务端 Tick** 的处理窗口），则服务端在第 $K_A$ Tick 立即结算 $A$ 对 $B$ 的伤害：
-1. 赋予 $B$ 长达 `10 Ticks`（`500 ms`）的受击无敌帧（`hurtResistantTime`）；
-2. 将 $A$ 自身水平速度乘以减速因子 `0.6`，同时向 $B$ 下发水平击退初速度与垂直挑空分量（约 `0.36–0.40 blocks/tick`），瞬间将两人真实间距推离至 `> 3.00 m` 之外！
+服务端在第 $`K_i = \lfloor (T_{\text{arrive}, i} + \phi_S) / T_s \rfloor`$ 个 Tick 内处理该攻击包。若 $`K_A < K_B`$（即玩家 $`A`$ 的攻击包成功抢入比 $`B`$ **早至少 1 个服务端 Tick** 的处理窗口），则服务端在第 $`K_A`$ Tick 立即结算 $`A`$ 对 $`B`$ 的伤害：
+1. 赋予 $`B`$ 长达 `10 Ticks`（`500 ms`）的受击无敌帧（`hurtResistantTime`）；
+2. 将 $`A`$ 自身水平速度乘以减速因子 `0.6`，同时向 $`B`$ 下发水平击退初速度与垂直挑空分量（约 `0.36–0.40 blocks/tick`），瞬间将两人真实间距推离至 `> 3.00 m` 之外！
 
-当 $\Delta L \in (0, T_s)$ 且忽略高阶尾部项时，仅由本地操作系统延迟差 $\Delta L$ 驱动的**跨服务端 Tick 抢占概率增量**近似满足：
+当 $`\Delta L \in (0, T_s)`$ 且忽略高阶尾部项时，仅由本地操作系统延迟差 $`\Delta L`$ 驱动的**跨服务端 Tick 抢占概率增量**近似满足：
 
 $$
 \Delta P(K_A < K_B) \approx \frac{\mathbb{E}[T_{\text{arrive}, B} - T_{\text{arrive}, A}]}{\sqrt{T_c^2/6 + T_s^2/6 + 2\sigma_{\text{rt}}^2}} \propto \frac{\Delta L}{T_s}
 $$
 
-更重要的是**空间错觉效应**：在 $\Delta L = 16\text{ ms}$ 的本地延迟劣势与 1 个 Tick（`50 ms`）的离散量化放大下，被先手击飞的玩家 $B$ 在其自身滞后的画面上看到自己被击退时，双方视觉渲染距离相比服务端判定瞬间已拉开了 $\Delta d = v_{\text{close}} \cdot \Delta t_{\text{visual}} \approx 11.224\text{ m/s} \times 0.035\text{ s} \approx 0.39\text{ m}$！这从物理学上完美揭示了为什么**纯粹减少 `15–20 ms` 本地系统延迟，无需任何外挂即可在对战者眼中呈现出“3.3 格恐怖先手压制（God Hit）”的主观体感**。
+更重要的是**空间错觉效应**：在 $`\Delta L = 16\text{ ms}`$ 的本地延迟劣势与 1 个 Tick（`50 ms`）的离散量化放大下，被先手击飞的玩家 $`B`$ 在其自身滞后的画面上看到自己被击退时，双方视觉渲染距离相比服务端判定瞬间已拉开了 $`\Delta d = v_{\text{close}} \cdot \Delta t_{\text{visual}} \approx 11.224\text{ m/s} \times 0.035\text{ s} \approx 0.39\text{ m}`$！这从物理学上完美揭示了为什么**纯粹减少 `15–20 ms` 本地系统延迟，无需任何外挂即可在对战者眼中呈现出“3.3 格恐怖先手压制（God Hit）”的主观体感**。
 
 ### 3.3 横移追踪下的客户端插值失步与“吞刀率（Ghost-Hit）”方程
 
-当目标玩家以有效横移速度 $v_\perp \approx 5.163\text{ m/s}$ 进行左右急停变向（Strafing）时，客户端通过 `otherPlayerMPPosRotationIncrements = 3`（1.8.9）或 `lerpSteps = 3`（1.21+）在 `150 ms` 窗口内对离散到达的 `S14` 坐标包进行平滑线性插值。
+当目标玩家以有效横移速度 $`v_\perp \approx 5.163\text{ m/s}`$ 进行左右急停变向（Strafing）时，客户端通过 `otherPlayerMPPosRotationIncrements = 3`（1.8.9）或 `lerpSteps = 3`（1.21+）在 `150 ms` 窗口内对离散到达的 `S14` 坐标包进行平滑线性插值。
 
-现代竞技服务端（搭载 GrimAC 等基于网络事务同步的反作弊）通过成对的 `Transaction/Ping` 数据包测算客户端真实网络往返时间，将目标碰撞箱精准回溯至客户端理应看到的时刻。然而，**Transaction 回溯机制只能补偿网络链路层对称传输时延，无法补偿客户端本机内部产生的非对称滞后**——即玩家眼睛看到的过时合成帧 $L_{\text{display}}$、鼠标输入滞后 $L_{\text{HID}}$，以及因网卡开启 RSC 接收段合并导致的相邻 `S14` 包与 `Transaction` 包之间的突发时序畸变 $L_{\text{RSC}}$！
+现代竞技服务端（搭载 GrimAC 等基于网络事务同步的反作弊）通过成对的 `Transaction/Ping` 数据包测算客户端真实网络往返时间，将目标碰撞箱精准回溯至客户端理应看到的时刻。然而，**Transaction 回溯机制只能补偿网络链路层对称传输时延，无法补偿客户端本机内部产生的非对称滞后**——即玩家眼睛看到的过时合成帧 $`L_{\text{display}}`$、鼠标输入滞后 $`L_{\text{HID}}`$，以及因网卡开启 RSC 接收段合并导致的相邻 `S14` 包与 `Transaction` 包之间的突发时序畸变 $`L_{\text{RSC}}`$！
 
-设上述未被服务端回溯抵消的本地时空失步总量为 $\Delta t_{\text{uncomp}}$，则客户端准星瞄准的视觉碰撞箱中心与服务端回溯权威碰撞箱中心之间产生横向空间偏移：
+设上述未被服务端回溯抵消的本地时空失步总量为 $`\Delta t_{\text{uncomp}}`$，则客户端准星瞄准的视觉碰撞箱中心与服务端回溯权威碰撞箱中心之间产生横向空间偏移：
 
 $$
 \varepsilon_\perp = v_\perp \cdot \Delta t_{\text{uncomp}}
 $$
 
-设碰撞箱半宽为 $W_{1/2}$（1.8.9 为 $0.40\text{ m}$，1.21+ 为 $0.30\text{ m}$），服务端位置定点量化容差为 $\delta_{\text{tol}} \approx 0.03\text{ m}$，玩家有效命中视觉模型的瞄准落点服从截断正态分布 $x \sim \mathcal{TN}(0, \sigma_{\text{aim}}^2; -W_{1/2}, W_{1/2})$。则**客户端判定命中（触发粒子特效）但被服务端/反作弊判定脱靶拒判的条件概率（即吞刀率 $P_{\text{ghost}}$）**为：
+设碰撞箱半宽为 $`W_{1/2}`$（1.8.9 为 $`0.40\text{ m}`$，1.21+ 为 $`0.30\text{ m}`$），服务端位置定点量化容差为 $`\delta_{\text{tol}} \approx 0.03\text{ m}`$，玩家有效命中视觉模型的瞄准落点服从截断正态分布 $`x \sim \mathcal{TN}(0, \sigma_{\text{aim}}^2; -W_{1/2}, W_{1/2})`$。则**客户端判定命中（触发粒子特效）但被服务端/反作弊判定脱靶拒判的条件概率（即吞刀率 $`P_{\text{ghost}}`$）**为：
 
 $$
 P_{\text{ghost}} = \mathbb{P}\left(\lvert x \pm \varepsilon_\perp \rvert > W_{1/2} + \delta_{\text{tol}} \mid \lvert x \rvert \le W_{1/2}\right)
 $$
 
 由该式立即可得两条关键推论：
-1. 当 $\varepsilon_\perp \le \delta_{\text{tol}}$（对应 $\Delta t_{\text{uncomp}} \lesssim 5.8\text{ ms}$）时，$P_{\text{ghost}} \to 0$，基本消灭本地原因引起的吞刀；
-2. 由于 $W_{1/2}^{(1.21)} = 0.30\text{ m} < W_{1/2}^{(1.8.9)} = 0.40\text{ m}$，**现代 1.21+ PvP 对 Windows 显示合成延迟与网卡 RSC 接收抖动的敏感度显著高于 1.8.9**。
+1. 当 $`\varepsilon_\perp \le \delta_{\text{tol}}`$（对应 $`\Delta t_{\text{uncomp}} \lesssim 5.8\text{ ms}`$）时，$`P_{\text{ghost}} \to 0`$，基本消灭本地原因引起的吞刀；
+2. 由于 $`W_{1/2}^{(1.21)} = 0.30\text{ m} < W_{1/2}^{(1.8.9)} = 0.40\text{ m}`$，**现代 1.21+ PvP 对 Windows 显示合成延迟与网卡 RSC 接收抖动的敏感度显著高于 1.8.9**。
 
 ---
 
@@ -349,9 +349,9 @@ netsh int tcp set supplemental Template=Internet CongestionProvider=bbr2
 为在严格控制网络物理距离与玩家个体差异的条件下量化上述配置组合的综合效应，我们构建了基于 Python/NumPy 的离散事件蒙特卡洛仿真器（源码见项目仓库 [mc_hitreg_sim.py](./simulation/mc_hitreg_sim.py)，原始输出数据见 [results_table.csv](./simulation/results_table.csv) 与 [results_summary.json](./simulation/results_summary.json)）。
 
 > [!NOTE]
-> **研究诚实性与模型标定声明**：本章节呈现的数据来自基于公开内核文档（Microsoft WDDM/NDIS/Timer 规范）、OpenJDK 选择器时序特征及 IEEE 802.11e WMM 信道竞争模型参数化的**受控离散事件蒙特卡洛仿真（每种配置独立模拟 $N = 100,000$ 次交战）**，旨在剥离不可控广域网路由波动以精确度量操作系统各子系统延迟分布通过 MC `50 ms` 离散 Tick 量化器后的非线性映射规律。物理真机的现场抓包与硬件光电测量复现规程详见第 7 章。
+> **研究诚实性与模型标定声明**：本章节呈现的数据来自基于公开内核文档（Microsoft WDDM/NDIS/Timer 规范）、OpenJDK 选择器时序特征及 IEEE 802.11e WMM 信道竞争模型参数化的**受控离散事件蒙特卡洛仿真（每种配置独立模拟 $`N = 100,000`$ 次交战）**，旨在剥离不可控广域网路由波动以精确度量操作系统各子系统延迟分布通过 MC `50 ms` 离散 Tick 量化器后的非线性映射规律。物理真机的现场抓包与硬件光电测量复现规程详见第 7 章。
 
-仿真固定基础广域网光纤往返传播时延 $\text{RTT}_{\text{WAN}} = 42.0\text{ ms}$（单向抖动 $\sigma_{\text{WAN}} = 1.8\text{ ms}$），对称熟练玩家视觉运动反应时间标准差 $\sigma_{\text{rt}} = 18.0\text{ ms}$，横向冲刺变向速度 $v_\perp = 5.163\text{ m/s}$，并横向对比 **7 组典型操作系统配置画像**：
+仿真固定基础广域网光纤往返传播时延 $`\text{RTT}_{\text{WAN}} = 42.0\text{ ms}`$（单向抖动 $`\sigma_{\text{WAN}} = 1.8\text{ ms}`$），对称熟练玩家视觉运动反应时间标准差 $`\sigma_{\text{rt}} = 18.0\text{ ms}`$，横向冲刺变向速度 $`v_\perp = 5.163\text{ m/s}`$，并横向对比 **7 组典型操作系统配置画像**：
 1. **`P1_Win10_Stock`（Win10 默认配置）**：窗口化 OpenGL（BitBlt 合成）、默认全局 1ms 时钟、开启 RSC 与自适应中断节流、`NetworkThrottlingIndex=10`、无 QoS 标记；
 2. **`P2_Win10_ToxicRegedit`（Win10 典型劣质网传优化包）**：写入无效 `TCPNoDelay=1` 与越界回退的 `SystemResponsiveness=0`，同时错误开启 `useplatformclock=true`（HPET）并禁用 `autotuninglevel`；
 3. **`P3_Win10_Scientific`（Win10 科学调优）**：DXGI 独立翻转呈现、禁用 RSC 与中断节流、开启 RSS 与 P-Core 亲和性、`SystemResponsiveness=10`、`NetworkThrottlingIndex=0xFFFFFFFF`、配置 `javaw.exe` DSCP `46` QoS；
@@ -366,7 +366,7 @@ netsh int tcp set supplemental Template=Internet CongestionProvider=bbr2
 
 ![图 1：Windows 10 与 Windows 11 各优化策略下的 Minecraft 本地全链路延迟分解与尾延迟特征](./figures/fig1_end_to_end_latency_breakdown.png)
 
-**表 2：7 组操作系统配置画像在 $N=100,000$ 次交战仿真中的核心量化指标对比**
+**表 2：7 组操作系统配置画像在 $`N=100,000`$ 次交战仿真中的核心量化指标对比**
 
 | 系统画像标识 | 接入介质 | MC 版本 | 本地均值延迟 (ms) | 本地 P95 (ms) | 本地 P99 (ms) | 入站 RX P99 (ms) | 对刀先手胜率 (%) | 横移吞刀率 (%) | P05 动态有效臂展 (m) | S12 击退反馈尾离散 (ms) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -408,12 +408,12 @@ netsh int tcp set supplemental Template=Internet CongestionProvider=bbr2
 
 ![图 3：对刀先手胜率 (First-Hit) 与击退同步抖动在以太网及 Wi-Fi (WMM DSCP 46) 下的量化对比](./figures/fig3_first_hit_and_wtap_advantage.png)
 
-* **有线与无线环境下的先手率跃升**：在双方物理广域网 RTT 完全相等（`42 ms`）且计入真实人类反应抖动（$\sigma = 18\text{ ms}$）的对称冲刺对刀中，科学调优配置（`P3`、`P6b`、`P6`）对阵默认配置（`P1`）的先手命中胜率在有线以太网下由 `50.0%` 提升至 **`67.4%–68.7%`**（赔率比约 `2.1:1`）；在家庭拥塞 Wi-Fi 环境下，得益于 **QoS DSCP 46 触发 WMM `AC_VO` 硬件语音队列跃迁**，先手胜率更是高达 **`74.9%–75.7%`**！
+* **有线与无线环境下的先手率跃升**：在双方物理广域网 RTT 完全相等（`42 ms`）且计入真实人类反应抖动（$`\sigma = 18\text{ ms}`$）的对称冲刺对刀中，科学调优配置（`P3`、`P6b`、`P6`）对阵默认配置（`P1`）的先手命中胜率在有线以太网下由 `50.0%` 提升至 **`67.4%–68.7%`**（赔率比约 `2.1:1`）；在家庭拥塞 Wi-Fi 环境下，得益于 **QoS DSCP 46 触发 WMM `AC_VO` 硬件语音队列跃迁**，先手胜率更是高达 **`74.9%–75.7%`**！
 * **击退同步手感（Hit / W-Tap Rhythm）**：在连击压制（Combo）与 Hit-Select 博弈中，玩家依赖感知受击/施击反馈瞬间松按 `W` 键重置疾跑击退倍率。默认配置与劣质优化下，入站 RSC 合并叠加窗口合成延迟使击退反馈的 P99–P50 离散跨度高达 `12.3–20.8 ms`（约半个 Tick 的随机漂移）；科学调优将其在有线下压缩至 **`1.86–3.31 ms`**，无线下压缩至 **`7.03–7.43 ms`**，赋予玩家高度可预测的肌肉记忆节奏。
 
 ### 6.5 单因素消融审计与安全—性能帕累托权衡
 
-图 4 汇总了 14 项独立操作的单因素边际效应消融结果（$\Delta\text{P99}$）：
+图 4 汇总了 14 项独立操作的单因素边际效应消融结果（$`\Delta\text{P99}`$）：
 
 ![图 4：常见 Minecraft Windows 优化器 14 项核心操作的单因素边际效应审计](./figures/fig4_tweak_effect_matrix.png)
 
