@@ -134,7 +134,7 @@ channel.config().setOption(ChannelOption.TCP_NODELAY, Boolean.TRUE);
 设玩家在物理时刻 $t_0$ 观察到敌方进入理想攻击窗口并发起点击动作。从画面信息在 GPU 完成渲染提交到攻击 TCP 段离开物理网卡接口（MDI/天线），其**本地端到端出站管线延迟** $L_{\text{local}}^{\text{TX}}$ 由五项串联子系统随机变量构成：
 
 $$
-L_{\text{local}}^{\text{TX}} = L_{\text{display}} + L_{\text{HID}} + L_{\text{sched}} + L_{\text{netty}} + L_{\text{NIC\_TX}}
+L_{\text{local}}^{\text{TX}} = L_{\text{display}} + L_{\text{HID}} + L_{\text{sched}} + L_{\text{netty}} + L_{\text{NIC-TX}}
 $$
 
 其中：
@@ -142,24 +142,24 @@ $$
 2. $L_{\text{HID}}$：USB 主控制器（xHCI）硬件中断节流、HID 驱动轮询与 Win32k / DirectInput / RawInput 消息队列传递延迟；
 3. $L_{\text{sched}} = \Delta t_{\text{timer}} + \xi_{\text{quantum}} + \xi_{\text{VBS/core}}$：客户端主线程在 `50 ms` 周期边界附近的时钟唤醒过冲（Timer Oversleep $\Delta t_{\text{timer}} \sim \mathcal{U}(0, R_{\text{timer}})$）、NT 调度器时间片抢占等待 $\xi_{\text{quantum}}$，以及 VBS Hypervisor 切换或大小核误调度至能效核（E-Core）产生的长尾毛刺 $\xi_{\text{VBS/core}}$；
 4. $L_{\text{netty}}$：主线程跨线程提交 `C02` 写请求后，通过 `PipeImpl` 唤醒 Netty `NioEventLoop` 选择器并完成用户态至 `afd.sys` 系统调用的延迟；
-5. $L_{\text{NIC\_TX}}$：NDIS 过滤器、QoS 分组调度器（`pacer.sys` DSCP 标记）、网卡发送中断合并及局域网接入介质（以太网交换机或 Wi-Fi 802.11e EDCA 退避竞争）排队延迟。
+5. $L_{\text{NIC-TX}}$：NDIS 过滤器、QoS 分组调度器（`pacer.sys` DSCP 标记）、网卡发送中断合并及局域网接入介质（以太网交换机或 Wi-Fi 802.11e EDCA 退避竞争）排队延迟。
 
 对称地，服务端下发的实体位移包（`S14`）与击退速度包（`S12`）抵达网卡后被客户端渲染/消费所经历的**入站本地接收抖动**记为：
 
 $$
-L_{\text{local}}^{\text{RX}} = L_{\text{link\_RX}} + L_{\text{RSC}} + L_{\text{ITR\_RX}} + L_{\text{MMCSS\_throttle}} + L_{\text{HoL}}
+L_{\text{local}}^{\text{RX}} = L_{\text{link-RX}} + L_{\text{RSC}} + L_{\text{ITR-RX}} + L_{\text{MMCSS-thr}} + L_{\text{HoL}}
 $$
 
-其中 $L_{\text{RSC}}$ 为网卡硬件/NDIS 接收段合并窗口滞留，$L_{\text{ITR\_RX}}$ 为接收中断节流延迟，$L_{\text{MMCSS\_throttle}}$ 为多媒体类调度服务激活时的非多媒体网络包限流等待，$L_{\text{HoL}}$ 为 TCP 接收窗口受限或丢包引发的队头阻塞。
+其中 $L_{\text{link-RX}}$ 为局域网入站介质抖动，$L_{\text{RSC}}$ 为网卡硬件/NDIS 接收段合并窗口滞留，$L_{\text{ITR-RX}}$ 为接收中断节流延迟，$L_{\text{MMCSS-thr}}$ 为多媒体类调度服务激活时的非多媒体网络包限流等待，$L_{\text{HoL}}$ 为 TCP 接收窗口受限或丢包引发的队头阻塞。
 
 ### 3.2 离散 Tick 量化跨越模型与“伪远距先手刀”的数学解释
 
 考虑两名技术水平完全对称（人类视觉运动反应时间方差均为 $\sigma_{\text{rt}}^2$）、物理广域网往返时延同为 $\text{RTT}_{\text{WAN}}$ 的玩家 $A$（经科学优化，本地延迟均值 $\mu_A$）与玩家 $B$（默认未优化，本地延迟均值 $\mu_B = \mu_A + \Delta L$，$\Delta L > 0$）以冲刺速度 $v_s = 5.612\text{ m/s}$ 相向对冲（闭合相对速度 $v_{\text{close}} = 2 v_s = 11.224\text{ m/s}$）。
 
-双方客户端各自的 `20 Hz` 逻辑循环具有相互独立的均匀随机相位 $\theta_A, \theta_B \sim \mathcal{U}(0, T_c)$（$T_c = 50\text{ ms}$），服务端 `20 TPS` 主循环亦具有独立相位 $\phi_S \sim \mathcal{U}(0, T_s)$（$T_s = 50\text{ ms}$）。当物理间距在 $t=0$ 穿过 $R_{\max} = 3.00\text{ m}$ 阈值时，玩家 $i \in \{A, B\}$ 的点击在时刻 $t_{\text{click}, i} = L_{\text{display}, i} + \eta_{\text{rt}, i} + L_{\text{HID}, i}$ 进入客户端输入缓冲，并被下一个客户端 Tick 边界量化捕获后发出，最终抵达服务端的绝对时刻为：
+双方客户端各自的 `20 Hz` 逻辑循环具有相互独立的均匀随机相位 $\theta_A, \theta_B \sim \mathcal{U}(0, T_c)$（$T_c = 50\text{ ms}$），服务端 `20 TPS` 主循环亦具有独立相位 $\phi_S \sim \mathcal{U}(0, T_s)$（$T_s = 50\text{ ms}$）。当物理间距在 $t=0$ 穿过 $R_{\max} = 3.00\text{ m}$ 阈值时，玩家 $i \in \lbrace A, B \rbrace$ 的点击在时刻 $t_{\text{click}, i} = L_{\text{display}, i} + \eta_{\text{rt}, i} + L_{\text{HID}, i}$ 进入客户端输入缓冲，并被下一个客户端 Tick 边界量化捕获后发出，最终抵达服务端的绝对时刻为：
 
 $$
-T_{\text{arrive}, i} = \left\lceil \frac{t_{\text{click}, i} - \theta_i}{T_c} \right\rceil T_c + \theta_i + L_{\text{sched}, i} + L_{\text{netty}, i} + L_{\text{NIC\_TX}, i} + \frac{\text{RTT}_{\text{WAN}}}{2} + \epsilon_{\text{WAN}, i}
+T_{\text{arrive}, i} = \left\lceil \frac{t_{\text{click}, i} - \theta_i}{T_c} \right\rceil T_c + \theta_i + L_{\text{sched}, i} + L_{\text{netty}, i} + L_{\text{NIC-TX}, i} + \frac{\text{RTT}_{\text{WAN}}}{2} + \epsilon_{\text{WAN}, i}
 $$
 
 服务端在第 $K_i = \lfloor (T_{\text{arrive}, i} + \phi_S) / T_s \rfloor$ 个 Tick 内处理该攻击包。若 $K_A < K_B$（即玩家 $A$ 的攻击包成功抢入比 $B$ **早至少 1 个服务端 Tick** 的处理窗口），则服务端在第 $K_A$ Tick 立即结算 $A$ 对 $B$ 的伤害：
@@ -189,7 +189,7 @@ $$
 设碰撞箱半宽为 $W_{1/2}$（1.8.9 为 $0.40\text{ m}$，1.21+ 为 $0.30\text{ m}$），服务端位置定点量化容差为 $\delta_{\text{tol}} \approx 0.03\text{ m}$，玩家有效命中视觉模型的瞄准落点服从截断正态分布 $x \sim \mathcal{TN}(0, \sigma_{\text{aim}}^2; -W_{1/2}, W_{1/2})$。则**客户端判定命中（触发粒子特效）但被服务端/反作弊判定脱靶拒判的条件概率（即吞刀率 $P_{\text{ghost}}$）**为：
 
 $$
-P_{\text{ghost}} = \mathbb{P}\!\left(|x \pm \varepsilon_\perp| > W_{1/2} + \delta_{\text{tol}} \;\middle|\; |x| \le W_{1/2}\right)
+P_{\text{ghost}} = \mathbb{P}\left(\lvert x \pm \varepsilon_\perp \rvert > W_{1/2} + \delta_{\text{tol}} \mid \lvert x \rvert \le W_{1/2}\right)
 $$
 
 由该式立即可得两条关键推论：
