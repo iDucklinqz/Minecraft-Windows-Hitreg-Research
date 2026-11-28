@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use this research paper, latency model, or simulation software, please cite it using the metadata below."
+title: "操作系统级配置调优对《Minecraft: Java Edition》命中判定（Hitreg）与攻击博弈体验（Hit）的作用机理研究：基于 Windows 10 与 Windows 11 内核及网络栈的跨代对比分析"
+authors:
+  - alias: "iDucklinqz"
+    name: "iDucklinqz"
+date-released: "2026-11-28"
+version: "1.0.0"
+license: "CC-BY-4.0"
+repository-code: "https://github.com/iDucklinqz/Minecraft-Windows-Hitreg-Research"
+keywords:
+  - "Minecraft Java Edition"
+  - "Hitreg"
+  - "Windows 10"
+  - "Windows 11"
+  - "TCP/IP Stack"
+  - "Receive Segment Coalescing"
+  - "DXGI Flip Model"
+  - "Timer Resolution"
+  - "Discrete-Event Simulation"
